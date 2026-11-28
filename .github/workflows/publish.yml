@@ -23,6 +23,11 @@ jobs:
       - name: Ensure modern npm
         run: npm install -g npm@^11
 
+      - name: Install dependencies and verify
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+
       - name: Check whether this version is already published
         id: check
         run: |
@@ -37,4 +42,7 @@ jobs:
 
       - name: Publish (trusted publishing / OIDC)
         if: steps.check.outputs.published == 'false'
-        run: npm publish --access public --provenance
+        run: |
+          DIST_TAG=$(node -e "const v=require('./package.json').version; const m=v.match(/-([a-zA-Z0-9]+)/); console.log(m ? m[1] : 'latest')")
+          echo "Publishing with npm dist-tag: $DIST_TAG"
+          npm publish --access public --provenance --tag "$DIST_TAG"
