@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node scripts/build-client.mjs",
     "typecheck": "tsc -p tsconfig.client.json --noEmit",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "check": "npm run typecheck && npm run build && npm test",
     "prepublishOnly": "npm run build"
   },
