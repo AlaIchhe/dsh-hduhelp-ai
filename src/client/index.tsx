@@ -92,6 +92,7 @@ const zh: Record<string, string> = {
   visionConflict: '图片声明冲突，按不支持处理',
   toolsNo: '不支持工具调用',
   toolsUnknown: '工具能力未声明',
+  modelUnconnected: '未连接（需在杭电助手 App 授权）',
   reasoningPrefix: '思考',
   quota: '用量额度',
   quotaSource: '仅统计本插件发出的请求；官方 App 的消耗不在内。',
@@ -171,6 +172,7 @@ const en: Record<string, string> = {
   visionConflict: 'conflicting image declaration, treated as unsupported',
   toolsNo: 'no tool calling',
   toolsUnknown: 'tool support undeclared',
+  modelUnconnected: 'not connected (authorize in HDUHelp app)',
   reasoningPrefix: 'reasoning',
   quota: 'Quota',
   quotaSource: "Counts only requests made by this plugin; the official app's usage is not included.",
@@ -274,6 +276,9 @@ interface StatusPayload {
 interface CatalogModel {
   readonly id: string;
   readonly name?: string;
+  readonly description?: string;
+  readonly source?: string;
+  readonly connected?: boolean;
   readonly selected?: boolean;
   readonly contextWindow?: number;
   readonly vision?: boolean | null;
@@ -667,6 +672,10 @@ function HduhelpPanel(props: HduhelpPanelProps) {
           tags.push({ label: t('toolsUnknown'), tone: 'warn' });
         }
 
+        if (m.connected === false) {
+          tags.push({ label: t('modelUnconnected'), tone: 'warn' });
+        }
+
         if (m.reasoningLevels && m.reasoningLevels.length > 0) {
           tags.push({
             label: `${t('reasoningPrefix')} ${m.reasoningLevels.join('/')}`,
@@ -953,34 +962,17 @@ function QuotaChip({ t = fallbackTranslate, directory = null }: QuotaChipProps) 
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
-    if (!directory || typeof directory.getSnapshot !== 'function') return;
+    if (!directory) return;
     let alive = true;
     const read = () => {
-      let snap: { current?: { provider?: string } } | undefined;
-      try {
-        snap = directory.getSnapshot();
-      } catch {
-        snap = undefined;
-      }
-      const next = snap?.current?.provider ?? null;
+      const next = directory.getSnapshot()?.current?.provider ?? null;
       if (alive) setProvider(next);
     };
     read();
-    let unsub: (() => void) | undefined;
-    try {
-      unsub = directory.subscribe(read);
-    } catch {
-      unsub = undefined;
-    }
+    const unsub = directory.subscribe(read);
     return () => {
       alive = false;
-      if (typeof unsub === 'function') {
-        try {
-          unsub();
-        } catch {
-          /* ignore */
-        }
-      }
+      unsub();
     };
   }, [directory]);
 
@@ -1070,12 +1062,12 @@ function QuotaChip({ t = fallbackTranslate, directory = null }: QuotaChipProps) 
 }
 
 interface ClientContext extends DshClientContext {
-  readonly effect?: (fn: () => (() => void) | void, label?: string) => unknown;
+  readonly effect: (fn: () => (() => void) | void, label?: string) => unknown;
   readonly locale: {
     register(namespace: string, bundles: Record<string, Record<string, string>>): () => void;
     bind(namespace: string): TranslateFn;
   };
-  readonly modelDirectories?: {
+  readonly modelDirectories: {
     directoryFor(sessionId: string): { store: DirectoryStoreLike };
   };
 }
@@ -1084,16 +1076,7 @@ export const name = PLUGIN_ID;
 export const inject = ['slots', 'locale'] as const;
 
 export function apply(ctx: ClientContext): void {
-  if (!ctx.locale || typeof ctx.locale.register !== 'function' || typeof ctx.inject !== 'function') {
-    try {
-      console.warn('[dsh-hduhelp-ai] 缺少 slots/locale，跳过设置面板');
-    } catch {
-      /* ignore */
-    }
-    return;
-  }
-
-  ctx.effect?.(() => ctx.locale.register(NS, { zh, en }), 'dsh-hduhelp-ai: locale');
+  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-hduhelp-ai: locale');
   const t = ctx.locale.bind(NS);
   const messages = () => buildUiMessages(t);
 
@@ -1121,21 +1104,16 @@ export function apply(ctx: ClientContext): void {
         order: 1006,
         locale: NS,
         messages,
-        inject: (sessionId: string) => {
-          let directory: DirectoryStoreLike | null = null;
-          try {
-            directory = models?.directoryFor(sessionId).store ?? null;
-          } catch {
-            directory = null;
-          }
-          return { t, directory };
-        },
+        inject: (sessionId: string) => ({
+          t,
+          directory: models.directoryFor(sessionId).store,
+        }),
       },
       QuotaChip,
     );
   });
 
-  ctx.effect?.(
+  ctx.effect(
     () => () => {
       quotaFiber.dispose();
       disposeSettings();

@@ -108,28 +108,26 @@
 | `providerId` | `hduhelp` | 注册进 DSH 的 provider 路由名 |
 | `displayName` | `杭电助手` | 模型选择器里显示的名字 |
 
-旧版本配置里的 `port` / `host` / `apiKey` / `defaultModel` / `allowPassthrough` 已随反代一起移除，`contextWindow` 也已删除（上下文长度只认上游声明，不再兜底猜测）；升级后这些键会被忽略，可从 profile 配置里删掉。
-
 ## 行为约定
 
-- **能力只认上游声明**：模态取 `input_modalities`、图像/工具取 `capabilities.image_input` / `capabilities.function_call`、上下文取 `context_window`、思考档位取 `supported_reasoning_levels`。不按模型名猜；上游没声明就显示「未声明」，两处声明冲突时按不支持处理并在日志里点名。带图片却选了未声明支持图片的模型，直接报错而不是悄悄丢图。
-- **不降级**：工具调用只用结构化 `function_call` / `function_call_output`。历史被压缩导致工具结果配不上对、上游返回 400、SSE 缺终止事件，都如实报错，不退回文本观察协议，也不把截断的响应当成功。
-- **凭证**：有 `expires_at` 时提前 2 分钟主动续期；续期单飞，并发 401 共用同一次请求；上游明确拒绝 refresh_token 即置未登录并清掉该账号的额度/目录缓存，网络抖动则保留凭证等下次重试。登出清 token、额度观测、模型目录与勾选集。
+- **能力只认上游声明**：模态取 `input_modalities`（并按 DSH 0.3 模态规范收敛至 `text` / `image`）、图像/工具取 `capabilities.image_input` / `capabilities.function_call`、上下文取 `context_window`、思考档位取 `supported_reasoning_levels`。不按模型名猜；上游没声明就显示「未声明」，两处声明冲突时按不支持处理并在日志里点名；未在杭电助手 App 授权连接的合作方模型会在列表里标明「未连接」。带图片却选了未声明支持图片的模型，直接报错而不是悄悄丢图。
+- **不降级**：工具调用只用结构化 `function_call` / `function_call_output`。历史被压缩导致工具结果配不上对、上游返回错误、模型拒答（`CONTENT_REFUSED`）、空响应（`EMPTY_RESPONSE`）或 SSE 缺终止事件（`STREAM_CLOSED`），都按 DSH 0.3 `LLM_FAILURE_CODES` 如实报错（附带 `x-hduhelp-model-request-id`），重试完全交由 DSH `providerRetryPolicy` 统一调度。
+- **凭证**：按上游 Hertz 返回的 `accessTokenExpireAt` 提前 2 分钟主动续期；续期单飞，并发 401 共用同一次请求；上游明确拒绝 refreshToken 即置未登录并清掉该账号的额度/目录缓存，网络或 5xx 故障保留凭证待重试。登出会先请求 `/identity/auth/logout` 吊销远端会话，再清空本地 token、额度观测、模型目录与勾选集。
 - **额度**：只统计本插件发出的请求（官方 App 的消耗看不到），面板与胶囊都标注这一点。窗口过了重置时刻只标「待刷新」，不当成 0%；5 小时窗口重置不代表 7 天解限；额度用尽的 429 归类为 `QUOTA`，不进重试。
-- **额度实时更新**：上游没有查询额度的接口，数字只在真有请求时产生。因此额度胶囊改成长轮询（`/__hduhelp/quota/wait`）：一次请求结束后，宿主立刻把新观测推给正在看的页面，实测 30ms 内刷新，不再等 30 秒轮询；20 秒没有新观测就返回 `unchanged` 重新挂起，页面关闭立即回收连接。
+- **额度实时更新**：上游没有查询额度的接口，数字只在真有请求时通过响应头返回。因此额度胶囊走长轮询（`/__hduhelp/quota/wait`）：一次请求结束后，宿主立刻把新观测推给正在看的页面，20 秒没有新观测就返回 `unchanged` 重新挂起，页面关闭立即回收连接。
 
 ## 工作原理
 
 ```text
 学号 + 密码
   → GET  /identity/login/url?grant-key=cas&client_id=poplar
-  → 解析 CAS 登录页的 login-croypto(AES key) 与 flowkey
+  → 解析 CAS 登录页的 login-croypto(AES key) 与 login-page-flowkey
   → POST /login 表单（AES-128-ECB + PKCS#7 加密，captcha_payload=AES("{}")）
   → 302 → /identity/login/sso?state&ticket → /auth/callback?code=
-  → POST /identity/login/exchange {code} → access_token / refresh_token
+  → POST /identity/login/exchange {code} → accessToken / refreshToken / accessTokenExpireAt
 ```
 
-额度来自响应头：`x-hduhelp-quota-5h-utilization` / `-5h-reset`、`x-hduhelp-quota-7d-*`，429 时附 `retry-after`。这些头只在推理响应里出现，所以「实时」的边界是「最近一次请求」，不是「此刻账户真实余量」。
+额度来自响应头：`x-hduhelp-quota-5h-utilization` / `-5h-reset`、`x-hduhelp-quota-7d-*`，429 时附 `retry-after`，请求追踪 ID 取 `x-hduhelp-model-request-id`。这些头只在网关响应里出现，所以「实时」的边界是「最近一次请求」，不是「此刻账户真实余量」。
 
 ## 测试
 
