@@ -11,9 +11,17 @@
     "check": "npm run typecheck && npm run build && npm test",
     "prepublishOnly": "npm run build"
   },
+  "peerDependencies": {
+    "react": "^19.3.1"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
   "devDependencies": {
-    "@types/react": "^18.3.0",
-    "dsh-provider-ui": "^0.1.0",
+    "@types/react": "~19.3.3",
+    "dsh-provider-ui": "^1.1.1",
     "esbuild": "^0.28.0",
     "typescript": "^5.9.0"
   },
@@ -21,18 +29,22 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./docs/icon.png",
+    "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "locale/*.json",
     "cordis.patch.yml",
     "README.md",
     "LICENSE",
     "docs"
   ],
   "engines": {
-    "node": ">=20",
-    "dsh": ">=0.2.2-rc.1 <0.3.0-0"
+    "node": ">=24.22.3",
+    "dsh": "^0.3.0-rc.1"
   },
   "keywords": [
     "dsh",
@@ -50,13 +62,12 @@
       "patch": "./cordis.patch.yml"
     },
     "client": {
-      "inject": [],
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-locale"
+      ],
       "platform": "web"
-    },
-    "compatibility": {
-      "dshReleases": {
-        "0.2.2-rc.1": "compatible"
-      }
     }
   },
   "author": "AlaIchhe",

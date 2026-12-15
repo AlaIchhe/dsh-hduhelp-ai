@@ -1,29 +1,36 @@
-import React from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
-  Card,
   ComposerQuotaPill,
   ConfirmButton,
   DirtyBar,
-  Field,
-  KeyValueRow,
   ModelList,
   Notice,
-  ProviderShell,
   QuotaProgressBar,
+  Row,
+  SecretInput,
+  SettingsGroup,
+  SettingsPage,
+  SettingsRow,
+  SettingsTabs,
+  Stack,
   StatusDot,
   Tag,
   TextInput,
   registerComposerQuotaSlot,
   registerProviderSettings,
   resolveQuotaTone,
-  setPortalRequire,
-  type ModelListItem,
-  type QuotaMiniBar,
-  type SlotsServiceLike,
+  type DshClientContext,
+  type DshComposerSlotProps,
+  type DshSettingsPageProps,
+  type DshSettingsSectionIconProps,
+  type ModelItem,
+  type ModelTagSpec,
   type Tone,
+  type UiMessages,
 } from 'dsh-provider-ui';
 
+const PLUGIN_ID = 'dsh-hduhelp-ai';
 const NS = 'hduhelp-ai';
 
 const zh: Record<string, string> = {
@@ -32,6 +39,11 @@ const zh: Record<string, string> = {
   intro: '用杭电统一身份认证（学号 + 密码）登录后，插件把杭电助手的 AI 模型注册进 DSH 模型列表，仅供账号所有者本人使用。',
   tabAccount: '账号与额度',
   tabModels: '模型',
+  groupAccount: '杭电统一身份认证',
+  groupProvider: 'Provider 状态',
+  accountStatus: '登录状态',
+  providerStatus: '模型提供方',
+  quotaOverview: '当前观测',
   user: '学号 / 工号',
   pass: '统一身份认证密码',
   login: '登录',
@@ -43,6 +55,10 @@ const zh: Record<string, string> = {
   refreshQuota: '刷新',
   refreshing: '刷新中…',
   close: '关闭',
+  clear: '清空',
+  confirm: '确认',
+  showSecret: '显示',
+  hideSecret: '隐藏',
   statusOk: '已登录',
   statusNo: '未登录',
   expiresAt: '凭证到期',
@@ -53,11 +69,16 @@ const zh: Record<string, string> = {
   saveSelection: '保存选择',
   saving: '保存中…',
   discard: '放弃修改',
+  unsavedChanges: '有未保存的更改',
   searchModels: '搜索模型 id / 名称',
   selectionSaved: '已保存',
   selectionRejected: '个 id 不在上游目录里，已忽略',
   selectionHint: '没勾选任何模型时，模型选择器里不会出现「杭电助手」；未勾选的模型直接调用会报错。',
   noModels: '暂无可用模型，请先登录后刷新。',
+  noMatches: '没有匹配的模型',
+  enabled: '已启用',
+  disabled: '已禁用',
+  unavailable: '暂不可用',
   providerOk: '已注册 provider',
   providerNo: '未注册（宿主 llm 服务不可用）',
   providerHint: '登录后在聊天输入框上方的模型选择器里选「杭电助手」，就能直接用这里的模型跑 agent。',
@@ -71,6 +92,7 @@ const zh: Record<string, string> = {
   visionConflict: '图片声明冲突，按不支持处理',
   toolsNo: '不支持工具调用',
   toolsUnknown: '工具能力未声明',
+  reasoningPrefix: '思考',
   quota: '用量额度',
   quotaSource: '仅统计本插件发出的请求；官方 App 的消耗不在内。',
   quotaUnknown: '—',
@@ -96,6 +118,11 @@ const en: Record<string, string> = {
   intro: "Sign in with your HDU campus account (student ID + password). The plugin registers HDUHelp AI models into DSH for the account owner's own use.",
   tabAccount: 'Account & Quota',
   tabModels: 'Models',
+  groupAccount: 'HDU Campus CAS Sign-in',
+  groupProvider: 'Provider Status',
+  accountStatus: 'Session status',
+  providerStatus: 'Model provider',
+  quotaOverview: 'Observed usage',
   user: 'Student ID',
   pass: 'Campus password',
   login: 'Sign in',
@@ -107,6 +134,10 @@ const en: Record<string, string> = {
   refreshQuota: 'Refresh',
   refreshing: 'Refreshing…',
   close: 'Close',
+  clear: 'Clear',
+  confirm: 'Confirm',
+  showSecret: 'Show',
+  hideSecret: 'Hide',
   statusOk: 'Signed in',
   statusNo: 'Signed out',
   expiresAt: 'Credential expires',
@@ -117,11 +148,16 @@ const en: Record<string, string> = {
   saveSelection: 'Save',
   saving: 'Saving…',
   discard: 'Discard',
+  unsavedChanges: 'Unsaved changes',
   searchModels: 'Search model id / name',
   selectionSaved: 'Saved',
   selectionRejected: 'ids are not in the upstream catalog and were ignored',
   selectionHint: 'With no model selected, HDUHelp will not appear in the model selector; calling an unselected model fails.',
   noModels: 'No models available. Sign in and refresh to load the catalog.',
+  noMatches: 'No matching models',
+  enabled: 'Enabled',
+  disabled: 'Disabled',
+  unavailable: 'Unavailable',
   providerOk: 'provider registered',
   providerNo: 'not registered (host llm service unavailable)',
   providerHint: 'After signing in, pick "HDUHelp" in the model selector above the composer to run the agent on these models.',
@@ -135,6 +171,7 @@ const en: Record<string, string> = {
   visionConflict: 'conflicting image declaration, treated as unsupported',
   toolsNo: 'no tool calling',
   toolsUnknown: 'tool support undeclared',
+  reasoningPrefix: 'reasoning',
   quota: 'Quota',
   quotaSource: "Counts only requests made by this plugin; the official app's usage is not included.",
   quotaUnknown: '—',
@@ -155,6 +192,53 @@ const en: Record<string, string> = {
 };
 
 type TranslateFn = (key: string) => string;
+
+const fallbackTranslate: TranslateFn = (key) => zh[key] ?? en[key] ?? key;
+
+function buildUiMessages(t: TranslateFn): Partial<UiMessages> {
+  return {
+    confirm: t('confirm'),
+    close: t('close'),
+    clear: t('clear'),
+    showSecret: t('showSecret'),
+    hideSecret: t('hideSecret'),
+    save: t('saveSelection'),
+    discard: t('discard'),
+    saving: t('saving'),
+    unsavedChanges: t('unsavedChanges'),
+    refresh: t('refreshQuota'),
+    refreshing: t('refreshing'),
+    searchModels: t('searchModels'),
+    noModels: t('noModels'),
+    noMatches: t('noMatches'),
+    enableAll: t('selectAll'),
+    disableAll: t('selectNone'),
+    enabled: t('enabled'),
+    stale: t('quotaStale'),
+    unavailable: t('unavailable'),
+    disabled: t('disabled'),
+  };
+}
+
+function HduhelpIcon({ size, active }: DshSettingsSectionIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      stroke="currentColor"
+      strokeWidth={active ? 1.75 : 1.45}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2.25 6.2 8 3.25l5.75 2.95L8 9.15 2.25 6.2Z" />
+      <path d="M4.25 7.45V10.6c0 .8 1.68 1.65 3.75 1.65s3.75-.85 3.75-1.65V7.45" />
+      <path d="M13.5 6.4v3.35" />
+    </svg>
+  );
+}
 
 interface QuotaWindow {
   readonly utilization?: number;
@@ -211,7 +295,9 @@ interface QuotaSummary {
   readonly text: string;
   readonly title: string;
   readonly tone: Tone;
+  readonly remainingPct: number | null;
   readonly stale: boolean;
+  readonly unavailable: boolean;
   readonly windows: ReadonlyArray<{
     readonly key: string;
     readonly label: string;
@@ -264,7 +350,9 @@ function summarizeQuota(q: QuotaPayload | undefined, t: TranslateFn): QuotaSumma
     text: t('quotaUnknown'),
     title: `${t('quota')}\n${t('quotaUnobserved')}\n${t('quotaSource')}`,
     tone: 'idle',
-    stale: true,
+    remainingPct: null,
+    stale: false,
+    unavailable: true,
     windows: [],
   };
   if (!q) return unknown;
@@ -293,7 +381,12 @@ function summarizeQuota(q: QuotaPayload | undefined, t: TranslateFn): QuotaSumma
     const isStale = staleOf(w);
     const resetText = w.resetAt ? `${t('quotaReset')} ${fmtClock(w.resetAt)}` : undefined;
     const observedText = w.observedAt ? `${t('quotaObserved')} ${fmtClock(w.observedAt / 1000)}` : undefined;
-    const parts = [`${label}: ${t('quotaUsed')} ${usedPct}%`, resetText, observedText, isStale ? t('quotaStale') : undefined].filter(Boolean);
+    const parts = [
+      `${label}: ${t('quotaUsed')} ${usedPct}%`,
+      resetText,
+      observedText,
+      isStale ? t('quotaStale') : undefined,
+    ].filter(Boolean);
     tip.push(parts.join(' · '));
     windows.push({
       key,
@@ -320,7 +413,9 @@ function summarizeQuota(q: QuotaPayload | undefined, t: TranslateFn): QuotaSumma
       text,
       title: tip.join('\n'),
       tone: waited ? 'warn' : 'error',
+      remainingPct: 0,
       stale: waited,
+      unavailable: false,
       windows,
     };
   }
@@ -333,43 +428,53 @@ function summarizeQuota(q: QuotaPayload | undefined, t: TranslateFn): QuotaSumma
   if (anyStale) parts.push(t('quotaStale'));
 
   const minRemaining = Math.min(...windows.map((w) => w.remainingPct));
-  const tone: Tone = anyStale ? 'idle' : resolveQuotaTone(minRemaining);
+  const tone: Tone = resolveQuotaTone(minRemaining, { stale: anyStale });
   return {
     text: parts.join(' · '),
     title: tip.join('\n'),
     tone,
+    remainingPct: minRemaining,
     stale: anyStale,
+    unavailable: false,
     windows,
   };
 }
 
-function QuotaWindowsView({ summary, t }: { readonly summary: QuotaSummary; readonly t: TranslateFn }) {
+const mutedCaptionStyle = {
+  margin: 0,
+  fontSize: 'var(--dpui-fs-xs)',
+  color: 'var(--dpui-muted)',
+  lineHeight: 1.5,
+} as const;
+
+function QuotaWindowsView({
+  summary,
+  t,
+  showSource = true,
+}: {
+  readonly summary: QuotaSummary;
+  readonly t: TranslateFn;
+  readonly showSource?: boolean;
+}) {
   return (
-    <div style={{ display: 'grid', gap: '8px' }}>
+    <Stack gap="10px">
       {summary.windows.length > 0 ? (
         summary.windows.map((w) => (
-          <div key={w.key} style={{ display: 'grid', gap: '3px' }}>
-            <KeyValueRow
-              label={w.label}
-              value={`${t('quotaUsed')} ${w.usedPct}%${w.stale ? ` · ${t('quotaStale')}` : ''}`}
-            />
-            <QuotaProgressBar
-              pct={w.remainingPct}
-              tone={w.stale ? 'idle' : resolveQuotaTone(w.remainingPct)}
-              label={w.label}
-            />
-            {w.resetText || w.observedText ? (
-              <div className="dpui-field-desc">
-                {[w.resetText, w.observedText].filter(Boolean).join(' · ')}
-              </div>
-            ) : null}
-          </div>
+          <QuotaProgressBar
+            key={w.key}
+            label={w.label}
+            valueText={`${t('quotaUsed')} ${w.usedPct}%${w.stale ? ` · ${t('quotaStale')}` : ''}`}
+            subtitle={[w.resetText, w.observedText].filter(Boolean).join(' · ') || undefined}
+            percent={w.remainingPct}
+            stale={w.stale}
+            tone={resolveQuotaTone(w.remainingPct, { stale: w.stale })}
+          />
         ))
       ) : (
-        <span className="dpui-field-desc">{t('quotaUnobserved')}</span>
+        <span style={mutedCaptionStyle}>{t('quotaUnobserved')}</span>
       )}
-      <span className="dpui-field-desc">{t('quotaSource')}</span>
-    </div>
+      {showSource ? <span style={mutedCaptionStyle}>{t('quotaSource')}</span> : null}
+    </Stack>
   );
 }
 
@@ -380,24 +485,31 @@ function samePicked(a: Record<string, boolean>, b: Record<string, boolean>): boo
   return keysA.every((k, i) => k === keysB[i]);
 }
 
-function HduhelpPanel({ t }: { readonly t: TranslateFn }) {
-  const [tab, setTab] = React.useState<'account' | 'models'>('account');
-  const [state, setState] = React.useState<StatusPayload | null>(null);
-  const [user, setUser] = React.useState('');
-  const [pass, setPass] = React.useState('');
-  const [busy, setBusy] = React.useState('');
-  const [msg, setMsg] = React.useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
-  const [models, setModels] = React.useState<ModelsPayload | null>(null);
-  const [baselinePicked, setBaselinePicked] = React.useState<Record<string, boolean>>({});
-  const [picked, setPicked] = React.useState<Record<string, boolean>>({});
-  const [saving, setSaving] = React.useState(false);
+type HduhelpPanelProps = DshSettingsPageProps & {
+  readonly t?: TranslateFn;
+};
 
-  const load = React.useCallback(async () => {
+function HduhelpPanel(props: HduhelpPanelProps) {
+  const t = props.t ?? fallbackTranslate;
+  const readOnly = 'form' in props && props.form ? !props.form.state.writable : false;
+
+  const [tab, setTab] = useState<'account' | 'models'>('account');
+  const [state, setState] = useState<StatusPayload | null>(null);
+  const [user, setUser] = useState('');
+  const [pass, setPass] = useState('');
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [models, setModels] = useState<ModelsPayload | null>(null);
+  const [baselinePicked, setBaselinePicked] = useState<Record<string, boolean>>({});
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
     const r = await call<StatusPayload>('/__hduhelp/status');
     if (r.data?.ok) setState(r.data);
   }, []);
 
-  const loadModels = React.useCallback(async () => {
+  const loadModels = useCallback(async () => {
     setBusy('models');
     try {
       const r = await call<ModelsPayload>('/__hduhelp/models');
@@ -418,7 +530,7 @@ function HduhelpPanel({ t }: { readonly t: TranslateFn }) {
     }
   }, []);
 
-  React.useEffect(() => {
+  useEffect(() => {
     void load();
     const timer = setInterval(() => {
       void load();
@@ -427,7 +539,7 @@ function HduhelpPanel({ t }: { readonly t: TranslateFn }) {
   }, [load]);
 
   const loggedIn = Boolean(state?.loggedIn);
-  React.useEffect(() => {
+  useEffect(() => {
     if (loggedIn && !models) void loadModels();
   }, [loggedIn, models, loadModels]);
 
@@ -487,6 +599,15 @@ function HduhelpPanel({ t }: { readonly t: TranslateFn }) {
     }
   };
 
+  const doRefreshQuota = async () => {
+    setBusy('quota');
+    try {
+      await load();
+    } finally {
+      setBusy('');
+    }
+  };
+
   const saveSelection = async () => {
     setSaving(true);
     try {
@@ -515,207 +636,300 @@ function HduhelpPanel({ t }: { readonly t: TranslateFn }) {
     }
   };
 
-  const qv = summarizeQuota(state?.quota, t);
+  const qv = useMemo(() => summarizeQuota(state?.quota, t), [state?.quota, t]);
   const modelsDirty = !samePicked(picked, baselinePicked);
 
-  const modelItems: ModelListItem[] = (models?.models ?? []).map((m) => {
-    const visionLabel = m.visionConflict
-      ? t('visionConflict')
-      : m.vision === true
-        ? t('visionYes')
-        : m.vision === false
-          ? t('visionNo')
-          : t('visionUnknown');
-    const meta: string[] = [
-      m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : t('ctxUndeclared'),
-      visionLabel,
-    ];
-    if (m.functionCall === false) meta.push(t('toolsNo'));
-    if (m.functionCall === null) meta.push(t('toolsUnknown'));
-    if (m.reasoningLevels && m.reasoningLevels.length > 0) {
-      meta.push(`思考 ${m.reasoningLevels.join('/')}`);
-    }
-    return {
-      id: m.id,
-      name: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id,
-      enabled: Boolean(picked[m.id]),
-      meta,
-      badges:
-        m.functionCall === false ? [{ label: t('toolsNo'), tone: 'error' as const }] : undefined,
-    };
-  });
+  const enabledIds = useMemo(
+    () => new Set(Object.keys(picked).filter((k) => picked[k])),
+    [picked],
+  );
 
-  const selectedCount = Object.values(picked).filter(Boolean).length;
+  const modelItems: ModelItem[] = useMemo(
+    () =>
+      (models?.models ?? []).map((m) => {
+        const tags: Array<string | ModelTagSpec> = [
+          m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : t('ctxUndeclared'),
+        ];
+
+        if (m.visionConflict) {
+          tags.push({ label: t('visionConflict'), tone: 'warn' });
+        } else if (m.vision === true) {
+          tags.push({ label: t('visionYes'), tone: 'ok' });
+        } else if (m.vision === false) {
+          tags.push({ label: t('visionNo'), tone: 'idle' });
+        } else {
+          tags.push({ label: t('visionUnknown'), tone: 'idle' });
+        }
+
+        if (m.functionCall === false) {
+          tags.push({ label: t('toolsNo'), tone: 'error' });
+        } else if (m.functionCall === null) {
+          tags.push({ label: t('toolsUnknown'), tone: 'warn' });
+        }
+
+        if (m.reasoningLevels && m.reasoningLevels.length > 0) {
+          tags.push({
+            label: `${t('reasoningPrefix')} ${m.reasoningLevels.join('/')}`,
+            tone: 'brand',
+          });
+        }
+
+        return {
+          id: m.id,
+          name: m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id,
+          tags,
+          disabled: !loggedIn || saving || readOnly,
+        };
+      }),
+    [models?.models, loggedIn, saving, readOnly, t],
+  );
+
+  const selectedCount = enabledIds.size;
 
   return (
-    <ProviderShell
-      title={t('title')}
-      subtitle={t('intro')}
-      activeTab={tab}
-      onTabChange={setTab}
-      tabs={[
-        {
-          id: 'account',
-          label: t('tabAccount'),
-          content: (
-            <>
-              {msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : null}
-              {!msg && state?.lastError ? (
-                <Notice kind="error">{`${t('lastFail')}${state.lastError}`}</Notice>
-              ) : null}
+    <SettingsPage title={t('title')} description={t('intro')} readOnly={readOnly}>
+      <SettingsTabs
+        value={tab}
+        onChange={setTab}
+        ariaLabel={t('nav')}
+        tabs={[
+          {
+            id: 'account',
+            label: t('tabAccount'),
+            content: (
+              <Stack gap="16px">
+                {msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : null}
+                {!msg && state?.lastError ? (
+                  <Notice kind="error">{`${t('lastFail')}${state.lastError}`}</Notice>
+                ) : null}
 
-              <Card active={loggedIn}>
-                <div className="dpui-row-between">
-                  <div className="dpui-row">
-                    <StatusDot tone={loggedIn ? 'ok' : 'idle'} />
-                    <strong>{state?.user ?? (loggedIn ? t('statusOk') : t('statusNo'))}</strong>
-                    <Tag tone={loggedIn ? 'ok' : 'default'}>
-                      {loggedIn ? t('statusOk') : t('statusNo')}
-                    </Tag>
-                    {state?.loginInflight ? <Tag tone="warn">{t('loggingIn')}</Tag> : null}
-                    {state?.renewing ? <Tag tone="warn">{t('renewing')}</Tag> : null}
-                  </div>
-                  <div className="dpui-row">
-                    {loggedIn ? (
-                      <>
-                        <Button disabled={busy === 'refresh'} onClick={() => { void doRenew(); }}>
-                          {busy === 'refresh' ? t('renewing') : t('refresh')}
-                        </Button>
-                        <ConfirmButton
-                          label={t('logout')}
-                          confirmLabel={t('confirmLogout')}
-                          disabled={busy === 'logout'}
-                          onConfirm={() => { void doLogout(); }}
-                        />
-                      </>
-                    ) : null}
-                  </div>
-                </div>
-
-                {loggedIn && state?.expiresAt ? (
-                  <KeyValueRow
-                    label={t('expiresAt')}
-                    value={fmtClock(Number(state.expiresAt) / 1000)}
+                <SettingsGroup title={t('groupAccount')}>
+                  <SettingsRow
+                    title={
+                      <Row gap="8px" wrap>
+                        <StatusDot tone={loggedIn ? 'ok' : 'idle'} />
+                        <span>{state?.user || (loggedIn ? t('statusOk') : t('statusNo'))}</span>
+                        <Tag tone={loggedIn ? 'ok' : 'idle'}>
+                          {loggedIn ? t('statusOk') : t('statusNo')}
+                        </Tag>
+                        {state?.loginInflight ? <Tag tone="warn">{t('loggingIn')}</Tag> : null}
+                        {state?.renewing ? <Tag tone="warn">{t('renewing')}</Tag> : null}
+                      </Row>
+                    }
+                    description={
+                      loggedIn && state?.expiresAt
+                        ? `${t('expiresAt')} ${fmtClock(Number(state.expiresAt) / 1000)}`
+                        : undefined
+                    }
+                    control={
+                      loggedIn ? (
+                        <Row gap="8px">
+                          <Button
+                            size="sm"
+                            loading={busy === 'refresh'}
+                            disabled={busy === 'refresh'}
+                            onClick={() => {
+                              void doRenew();
+                            }}
+                          >
+                            {busy === 'refresh' ? t('renewing') : t('refresh')}
+                          </Button>
+                          <ConfirmButton
+                            size="sm"
+                            label={t('logout')}
+                            confirmLabel={t('confirmLogout')}
+                            disabled={busy === 'logout'}
+                            onConfirm={() => {
+                              void doLogout();
+                            }}
+                          />
+                        </Row>
+                      ) : undefined
+                    }
                   />
-                ) : null}
 
-                {!loggedIn ? (
-                  <div style={{ display: 'grid', gap: '10px' }}>
-                    <div className="dpui-grid-2">
-                      <Field label={t('user')}>
-                        <TextInput
-                          placeholder={t('user')}
-                          value={user}
-                          autoComplete="username"
-                          onChange={(e) => setUser(e.target.value)}
-                        />
-                      </Field>
-                      <Field label={t('pass')}>
-                        <TextInput
-                          type="password"
-                          placeholder={t('pass')}
-                          value={pass}
-                          autoComplete="current-password"
-                          onChange={(e) => setPass(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void doLogin();
-                          }}
-                        />
-                      </Field>
-                    </div>
-                    <div className="dpui-row">
-                      <Button
-                        variant="primary"
-                        disabled={busy === 'login'}
-                        onClick={() => { void doLogin(); }}
-                      >
-                        {busy === 'login' ? t('loggingIn') : t('login')}
-                      </Button>
-                    </div>
-                  </div>
-                ) : null}
-              </Card>
-
-              {state?.provider ? (
-                <Card>
-                  <div className="dpui-row-between">
-                    <div className="dpui-row">
-                      <Tag tone={state.provider.registered ? 'ok' : 'warn'}>
-                        {`${state.provider.registered ? t('providerOk') : t('providerNo')} · ${state.provider.id ?? 'hduhelp'}`}
-                      </Tag>
-                      <span className="dpui-muted">
-                        {`${state.provider.models ?? 0} ${t('providerModels')}`}
-                      </span>
-                    </div>
-                    {loggedIn ? (
-                      <Button onClick={() => setTab('models')}>{t('manageModels')}</Button>
-                    ) : null}
-                  </div>
-                  <p className="dpui-muted">{t('providerHint')}</p>
-                  {loggedIn && !state.provider.models ? (
-                    <Notice kind="warn">{t('providerNoneSelected')}</Notice>
+                  {!loggedIn ? (
+                    <>
+                      <SettingsRow
+                        sub
+                        title={t('user')}
+                        controlWidth="wide"
+                        control={
+                          <TextInput
+                            placeholder={t('user')}
+                            value={user}
+                            autoComplete="username"
+                            onChange={(e) => setUser(e.target.value)}
+                          />
+                        }
+                      />
+                      <SettingsRow
+                        sub
+                        title={t('pass')}
+                        controlWidth="wide"
+                        control={
+                          <SecretInput
+                            placeholder={t('pass')}
+                            value={pass}
+                            autoComplete="current-password"
+                            showLabel={t('showSecret')}
+                            hideLabel={t('hideSecret')}
+                            onChange={(e) => setPass(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void doLogin();
+                            }}
+                          />
+                        }
+                      />
+                      <SettingsRow
+                        sub
+                        title={t('login')}
+                        control={
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={busy === 'login'}
+                            disabled={busy === 'login'}
+                            onClick={() => {
+                              void doLogin();
+                            }}
+                          >
+                            {busy === 'login' ? t('loggingIn') : t('login')}
+                          </Button>
+                        }
+                      />
+                    </>
                   ) : null}
-                  {loggedIn ? <QuotaWindowsView summary={qv} t={t} /> : null}
-                </Card>
-              ) : null}
-            </>
-          ),
-        },
-        {
-          id: 'models',
-          label: t('tabModels'),
-          badge: models ? `${selectedCount}/${models.total ?? modelItems.length}` : undefined,
-          content: (
-            <>
-              {msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : null}
-              <p className="dpui-muted">{`${t('capDeclared')} · ${t('visionUnknown')} / ${t('ctxUndeclared')}`}</p>
-              <ModelList
-                items={modelItems}
-                disabled={!loggedIn || saving}
-                hint={t('selectionHint')}
-                emptyText={t('noModels')}
-                searchPlaceholder={t('searchModels')}
-                searchable={modelItems.length > 0}
-                refreshing={busy === 'models'}
-                onRefresh={loggedIn ? () => { void loadModels(); } : undefined}
-                refreshLabel={t('refreshQuota')}
-                refreshingLabel={t('refreshing')}
-                onSelectAll={
-                  loggedIn
-                    ? () => {
-                        const all: Record<string, boolean> = {};
-                        for (const m of models?.models ?? []) all[m.id] = true;
-                        setPicked(all);
+                </SettingsGroup>
+
+                {state?.provider ? (
+                  <SettingsGroup title={t('groupProvider')}>
+                    <SettingsRow
+                      title={
+                        <Row gap="8px" wrap>
+                          <Tag tone={state.provider.registered ? 'ok' : 'warn'}>
+                            {`${state.provider.registered ? t('providerOk') : t('providerNo')} · ${state.provider.id ?? 'hduhelp'}`}
+                          </Tag>
+                          <span style={mutedCaptionStyle}>
+                            {`${state.provider.models ?? 0} ${t('providerModels')}`}
+                          </span>
+                        </Row>
                       }
-                    : undefined
-                }
-                onSelectNone={loggedIn ? () => setPicked({}) : undefined}
-                selectAllLabel={t('selectAll')}
-                selectNoneLabel={t('selectNone')}
-                onToggle={(id, nextEnabled) => {
-                  setPicked((prev) => {
-                    const next = { ...prev };
-                    if (nextEnabled) next[id] = true;
-                    else delete next[id];
-                    return next;
-                  });
-                }}
-              />
-              <DirtyBar
-                dirty={modelsDirty}
-                saving={saving}
-                hint={`${t('selectedCount')} ${selectedCount}/${models?.total ?? modelItems.length}`}
-                saveLabel={t('saveSelection')}
-                savingLabel={t('saving')}
-                discardLabel={t('discard')}
-                onSave={() => { void saveSelection(); }}
-                onDiscard={() => setPicked(baselinePicked)}
-              />
-            </>
-          ),
-        },
-      ]}
-    />
+                      description={t('providerHint')}
+                      note={loggedIn && !state.provider.models ? t('providerNoneSelected') : undefined}
+                      noteTone="warn"
+                      control={
+                        loggedIn ? (
+                          <Button size="sm" onClick={() => setTab('models')}>
+                            {t('manageModels')}
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  </SettingsGroup>
+                ) : null}
+
+                {loggedIn ? (
+                  <SettingsGroup title={t('quota')}>
+                    <SettingsRow
+                      title={t('quotaOverview')}
+                      description={t('quotaSource')}
+                      layout="block"
+                      control={
+                        <Button
+                          size="sm"
+                          loading={busy === 'quota'}
+                          disabled={busy === 'quota'}
+                          onClick={() => {
+                            void doRefreshQuota();
+                          }}
+                        >
+                          {busy === 'quota' ? t('refreshing') : t('refreshQuota')}
+                        </Button>
+                      }
+                    >
+                      <QuotaWindowsView summary={qv} t={t} showSource={false} />
+                    </SettingsRow>
+                  </SettingsGroup>
+                ) : null}
+              </Stack>
+            ),
+          },
+          {
+            id: 'models',
+            label: t('tabModels'),
+            badge: models ? `${selectedCount}/${models.total ?? modelItems.length}` : undefined,
+            content: (
+              <Stack gap="12px">
+                {msg ? <Notice kind={msg.kind}>{msg.text}</Notice> : null}
+                <p style={mutedCaptionStyle}>
+                  {`${t('capDeclared')} · ${t('visionUnknown')} / ${t('ctxUndeclared')}`}
+                </p>
+                <p style={mutedCaptionStyle}>{t('selectionHint')}</p>
+                <ModelList
+                  models={modelItems}
+                  enabledIds={enabledIds}
+                  searchable={modelItems.length > 0}
+                  searchPlaceholder={t('searchModels')}
+                  refreshing={busy === 'models'}
+                  onRefresh={
+                    loggedIn && !readOnly
+                      ? () => {
+                          void loadModels();
+                        }
+                      : undefined
+                  }
+                  refreshLabel={t('refreshQuota')}
+                  refreshingLabel={t('refreshing')}
+                  enableAllLabel={t('selectAll')}
+                  disableAllLabel={t('selectNone')}
+                  clearLabel={t('clear')}
+                  emptyState={t('noModels')}
+                  noMatchesState={t('noMatches')}
+                  onBatchToggle={
+                    loggedIn && !saving && !readOnly
+                      ? (ids, nextEnabled) => {
+                          setPicked((prev) => {
+                            const next = { ...prev };
+                            for (const id of ids) {
+                              if (nextEnabled) next[id] = true;
+                              else delete next[id];
+                            }
+                            return next;
+                          });
+                        }
+                      : undefined
+                  }
+                  onToggle={(id, nextEnabled) => {
+                    if (!loggedIn || saving || readOnly) return;
+                    setPicked((prev) => {
+                      const next = { ...prev };
+                      if (nextEnabled) next[id] = true;
+                      else delete next[id];
+                      return next;
+                    });
+                  }}
+                />
+                <DirtyBar
+                  dirty={modelsDirty}
+                  saving={saving}
+                  disabled={readOnly}
+                  saveLabel={t('saveSelection')}
+                  savingLabel={t('saving')}
+                  discardLabel={t('discard')}
+                  onSave={() => {
+                    void saveSelection();
+                  }}
+                  onDiscard={() => setPicked(baselinePicked)}
+                >
+                  {`${t('selectedCount')} ${selectedCount}/${models?.total ?? modelItems.length}`}
+                </DirtyBar>
+              </Stack>
+            ),
+          },
+        ]}
+      />
+    </SettingsPage>
   );
 }
 
@@ -724,22 +938,21 @@ interface DirectoryStoreLike {
   subscribe(fn: () => void): () => void;
 }
 
-function QuotaChip({
-  t,
-  directory,
-}: {
-  readonly t: TranslateFn;
-  readonly directory: DirectoryStoreLike | null;
-}) {
-  const [provider, setProvider] = React.useState<string | null>(null);
-  const [data, setData] = React.useState<{
+interface QuotaChipProps extends DshComposerSlotProps {
+  readonly t?: TranslateFn;
+  readonly directory?: DirectoryStoreLike | null;
+}
+
+function QuotaChip({ t = fallbackTranslate, directory = null }: QuotaChipProps) {
+  const [provider, setProvider] = useState<string | null>(null);
+  const [data, setData] = useState<{
     ok: boolean;
     quota?: QuotaPayload;
     loggedIn: boolean;
   } | null>(null);
-  const [refreshing, setRefreshing] = React.useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!directory || typeof directory.getSnapshot !== 'function') return;
     let alive = true;
     const read = () => {
@@ -773,12 +986,14 @@ function QuotaChip({
 
   const active = provider === 'hduhelp';
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!active) return;
     let alive = true;
     let since = -1;
 
-    const applyResp = (r: { data?: { ok?: boolean; seq?: number; quota?: QuotaPayload; loggedIn?: boolean } } | null) => {
+    const applyResp = (
+      r: { data?: { ok?: boolean; seq?: number; quota?: QuotaPayload; loggedIn?: boolean } } | null,
+    ) => {
       if (!alive || !r?.data?.ok) return;
       if (typeof r.data.seq === 'number') since = r.data.seq;
       setData({ ok: true, quota: r.data.quota, loggedIn: Boolean(r.data.loggedIn) });
@@ -793,7 +1008,10 @@ function QuotaChip({
         /* fallback to loop */
       }
       while (alive) {
-        let r: { status: number; data?: { ok?: boolean; seq?: number; quota?: QuotaPayload; loggedIn?: boolean } } | null = null;
+        let r: {
+          status: number;
+          data?: { ok?: boolean; seq?: number; quota?: QuotaPayload; loggedIn?: boolean };
+        } | null = null;
         try {
           r = await call(`/__hduhelp/quota/wait?since=${since}`);
         } catch {
@@ -816,11 +1034,6 @@ function QuotaChip({
   if (!active || !data || !data.loggedIn) return null;
 
   const summary = summarizeQuota(data.quota, t);
-  const miniBars: QuotaMiniBar[] = summary.windows.map((w) => ({
-    pct: w.remainingPct,
-    tone: w.stale ? 'idle' : resolveQuotaTone(w.remainingPct),
-    label: w.label,
-  }));
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -837,19 +1050,18 @@ function QuotaChip({
 
   return (
     <ComposerQuotaPill
-      label={t('quotaLabel')}
-      value={summary.text}
+      label={`${t('quotaLabel')} · ${summary.text}`}
+      title={t('nav')}
       ariaLabel={`${t('quotaLabel')} ${summary.text}`}
-      title={summary.title}
+      percent={summary.remainingPct}
       tone={summary.tone}
-      dot={miniBars.length === 0}
-      miniBars={miniBars}
       stale={summary.stale}
-      popoverTitle={t('nav')}
-      onRefresh={() => { void handleRefresh(); }}
+      unavailable={summary.unavailable}
+      onRefresh={() => {
+        void handleRefresh();
+      }}
       refreshing={refreshing}
       refreshLabel={t('refreshQuota')}
-      refreshingLabel={t('refreshing')}
       closeLabel={t('close')}
     >
       <QuotaWindowsView summary={summary} t={t} />
@@ -857,25 +1069,22 @@ function QuotaChip({
   );
 }
 
-interface ClientContext {
-  effect(fn: () => (() => void) | void, label?: string): unknown;
-  inject(deps: string[], fn: (scope: ClientContext) => void): void;
-  slots: SlotsServiceLike;
-  locale: {
+interface ClientContext extends DshClientContext {
+  readonly effect?: (fn: () => (() => void) | void, label?: string) => unknown;
+  readonly locale: {
     register(namespace: string, bundles: Record<string, Record<string, string>>): () => void;
     bind(namespace: string): TranslateFn;
   };
-  modelDirectories?: {
+  readonly modelDirectories?: {
     directoryFor(sessionId: string): { store: DirectoryStoreLike };
   };
 }
 
-export const name = 'dsh-hduhelp-ai';
+export const name = PLUGIN_ID;
 export const inject = ['slots', 'locale'] as const;
-export const __setOptionalRequire = setPortalRequire;
 
 export function apply(ctx: ClientContext): void {
-  if (!ctx.slots || !ctx.locale || typeof ctx.locale.register !== 'function') {
+  if (!ctx.locale || typeof ctx.locale.register !== 'function' || typeof ctx.inject !== 'function') {
     try {
       console.warn('[dsh-hduhelp-ai] 缺少 slots/locale，跳过设置面板');
     } catch {
@@ -884,17 +1093,34 @@ export function apply(ctx: ClientContext): void {
     return;
   }
 
-  ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-hduhelp-ai: locale');
+  ctx.effect?.(() => ctx.locale.register(NS, { zh, en }), 'dsh-hduhelp-ai: locale');
   const t = ctx.locale.bind(NS);
+  const messages = () => buildUiMessages(t);
 
-  ctx.inject(['slots', 'modelDirectories'], (scope) => {
-    const models = scope.modelDirectories;
-    registerComposerQuotaSlot(
-      scope,
+  const disposeSettings = registerProviderSettings(
+    ctx,
+    {
+      id: 'hduhelp-ai',
+      order: 46,
+      label: () => t('nav'),
+      icon: HduhelpIcon,
+      bundleKey: PLUGIN_ID,
+      locale: NS,
+      messages,
+      inject: () => ({ t }),
+    },
+    HduhelpPanel,
+  );
+
+  const quotaFiber = ctx.inject(['slots', 'modelDirectories'], (scope) => {
+    const models = (scope as unknown as ClientContext).modelDirectories;
+    return registerComposerQuotaSlot(
+      scope as unknown as DshClientContext,
       {
         id: 'hduhelp-ai-quota',
         order: 1006,
         locale: NS,
+        messages,
         inject: (sessionId: string) => {
           let directory: DirectoryStoreLike | null = null;
           try {
@@ -909,15 +1135,11 @@ export function apply(ctx: ClientContext): void {
     );
   });
 
-  registerProviderSettings(
-    ctx,
-    {
-      id: 'hduhelp-ai',
-      order: 46,
-      label: () => t('nav'),
-      locale: NS,
-      inject: () => ({ t }),
+  ctx.effect?.(
+    () => () => {
+      quotaFiber.dispose();
+      disposeSettings();
     },
-    HduhelpPanel,
+    'dsh-hduhelp-ai: slots',
   );
 }

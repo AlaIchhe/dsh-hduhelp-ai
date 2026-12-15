@@ -95,7 +95,7 @@
 
 > [!IMPORTANT]
 > 账号密码只用于换取 token，不落盘：`~/.dsh/hduhelp-ai/token.json` 里只有 access/refresh token（0600）。
-> 面板接口要求 `X-DSH-HDUHelp: 1` 头并校验 Host，跨站页面无法静默调用。
+> 面板接口要求 DSH 宿主认证（`auth: 'required'` + `owner` Peer）与 `X-DSH-HDUHelp: 1` 头，跨站页面与非所有者访客无法调用。
 > 插件不监听任何额外端口、不提供对外接口；模型请求由宿主直连上游，仅供账号所有者本人使用。
 > 本项目只做协议适配与本地模型注册，请在你的账号额度内使用，并遵守学校与杭电助手的使用规则。
 
@@ -134,7 +134,7 @@
 ## 测试
 
 ```bash
-node --test test/
+npm run check
 ```
 
 ## 卸载
